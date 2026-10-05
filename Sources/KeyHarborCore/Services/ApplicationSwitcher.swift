@@ -1,7 +1,46 @@
 import AppKit
 import ApplicationServices
 
-final class ApplicationSwitcher {
+protocol ApplicationSwitching: AnyObject {
+    func openOrActivate(_ binding: AppBinding, at url: URL, pressAgainAction: PressAgainAction)
+    func activate(_ runningApp: NSRunningApplication)
+}
+
+/// Finds a binding's app on disk, falling back to its bundle identifier when the
+/// stored path is stale (the app was moved, renamed or reinstalled elsewhere).
+struct AppLocator {
+    var fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+    var urlForBundleIdentifier: (String) -> URL? = {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0)
+    }
+
+    func resolve(_ binding: AppBinding) -> URL? {
+        if fileExists(binding.appPath) {
+            return URL(fileURLWithPath: binding.appPath)
+        }
+        return urlForBundleIdentifier(binding.bundleIdentifier)
+    }
+}
+
+enum ApplicationActivation {
+    static func activate(_ runningApp: NSRunningApplication) {
+        if #available(macOS 14, *) {
+            runningApp.activate(options: [.activateAllWindows])
+        } else {
+            runningApp.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+        }
+    }
+
+    static func activateCurrentApp() {
+        if #available(macOS 14, *) {
+            NSApp.activate()
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+        }
+    }
+}
+
+final class ApplicationSwitcher: ApplicationSwitching {
     private let focusRetryDelays: [TimeInterval] = [0.08, 0.24, 0.50]
     private var requestGeneration = 0
     private var pendingFocusWorkItems: [DispatchWorkItem] = []
@@ -10,17 +49,12 @@ final class ApplicationSwitcher {
         cancelPendingFocusWorkItems()
     }
 
-    func openOrActivate(_ binding: AppBinding) {
+    func openOrActivate(_ binding: AppBinding, at url: URL, pressAgainAction: PressAgainAction) {
         let generation = beginRequest()
-        let url = URL(fileURLWithPath: binding.appPath)
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            NSSound.beep()
-            return
-        }
 
         if let runningApp = runningApplication(bundleIdentifier: binding.bundleIdentifier),
            runningApp.isActive {
-            closeOrHide(runningApp)
+            handlePressAgain(runningApp, action: pressAgainAction)
             return
         }
 
@@ -39,7 +73,7 @@ final class ApplicationSwitcher {
     private func activate(_ runningApp: NSRunningApplication, generation: Int) {
         guard isCurrentRequest(generation), !runningApp.isTerminated else { return }
         runningApp.unhide()
-        runningApp.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+        ApplicationActivation.activate(runningApp)
         scheduleFocusRetries(for: runningApp, generation: generation)
     }
 
@@ -102,11 +136,16 @@ final class ApplicationSwitcher {
         pendingFocusWorkItems.removeAll()
     }
 
-    private func closeOrHide(_ runningApp: NSRunningApplication) {
-        guard AccessibilityPermission.isTrusted,
-              closeFrontWindow(of: runningApp) else {
+    private func handlePressAgain(_ runningApp: NSRunningApplication, action: PressAgainAction) {
+        switch action {
+        case .hide:
             runningApp.hide()
-            return
+        case .closeWindow:
+            guard AccessibilityPermission.isTrusted,
+                  closeFrontWindow(of: runningApp) else {
+                runningApp.hide()
+                return
+            }
         }
     }
 

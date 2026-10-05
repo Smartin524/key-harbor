@@ -1,7 +1,51 @@
 import AppKit
 import SwiftUI
 
-final class SettingsWindowController {
+/// Spotlight-style panel: Esc or ⌘W hides it, ⌘Q quits, and it hides itself when
+/// it loses focus.
+final class KeyHarborPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, handleKeyDown(event) {
+            return
+        }
+        super.sendEvent(event)
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        orderOut(nil)
+    }
+
+    private func handleKeyDown(_ event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            .subtracting([.capsLock, .numericPad, .function])
+
+        if flags.isEmpty, event.keyCode == UInt16(KeyCodes.escape) {
+            orderOut(nil)
+            return true
+        }
+
+        guard flags == .command,
+              let characters = event.charactersIgnoringModifiers?.lowercased() else {
+            return false
+        }
+
+        switch characters {
+        case "q":
+            NSApp.terminate(nil)
+            return true
+        case "w":
+            orderOut(nil)
+            return true
+        default:
+            return false
+        }
+    }
+}
+
+final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let appState: AppState
     private var window: NSWindow?
 
@@ -15,10 +59,11 @@ final class SettingsWindowController {
         }
 
         guard let window else { return }
+        appState.refreshSystemStatus()
         prepareForSpotlightStylePresentation(window)
         window.makeKeyAndOrderFront(nil)
         window.orderFrontRegardless()
-        NSApp.activate(ignoringOtherApps: true)
+        ApplicationActivation.activateCurrentApp()
     }
 
     func toggleWindow() {
@@ -26,6 +71,20 @@ final class SettingsWindowController {
             window.orderOut(nil)
         } else {
             showWindow()
+        }
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        // Defer so a modal picker or system prompt that just took focus is visible to the check.
+        DispatchQueue.main.async { [weak self] in
+            guard let window = self?.window,
+                  window.isVisible,
+                  !window.isKeyWindow,
+                  NSApp.modalWindow == nil,
+                  !(NSApp.keyWindow is NSOpenPanel) else {
+                return
+            }
+            window.orderOut(nil)
         }
     }
 
@@ -58,7 +117,7 @@ final class SettingsWindowController {
             hostingView.bottomAnchor.constraint(equalTo: container.bottomAnchor)
         ])
 
-        let window = NSWindow(
+        let window = KeyHarborPanel(
             contentRect: NSRect(x: 0, y: 0, width: 960, height: 450),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
@@ -73,6 +132,8 @@ final class SettingsWindowController {
         window.isReleasedWhenClosed = false
         window.isMovableByWindowBackground = false
         window.isRestorable = false
+        window.hidesOnDeactivate = false
+        window.becomesKeyOnlyIfNeeded = false
         window.level = .floating
         window.collectionBehavior = [
             .canJoinAllSpaces,
@@ -81,6 +142,10 @@ final class SettingsWindowController {
             .transient
         ]
         window.contentView = container
+        window.delegate = self
+        for buttonType: NSWindow.ButtonType in [.closeButton, .miniaturizeButton, .zoomButton] {
+            window.standardWindowButton(buttonType)?.isHidden = true
+        }
         return window
     }
 

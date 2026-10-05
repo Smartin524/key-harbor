@@ -144,12 +144,15 @@ private struct KeyCapButton: View {
     let unit: CGFloat
     var height: CGFloat?
     @ObservedObject var appState: AppState
+    @ObservedObject private var labelStore = KeyLabelStore.shared
 
     var body: some View {
         KeyCapView(
             key: key,
+            label: displayLabel,
             binding: key.keyCode.flatMap { appState.binding(for: $0) },
             isSelected: key.keyCode == appState.selectedKeyCode,
+            isFailed: key.keyCode.map { appState.failedKeyCodes.contains($0) } ?? false,
             unit: unit,
             height: height ?? unit
         )
@@ -173,6 +176,19 @@ private struct KeyCapButton: View {
         .transaction { transaction in
             transaction.animation = nil
         }
+        .help(helpText)
+    }
+
+    private var displayLabel: String {
+        guard let keyCode = key.keyCode, KeyboardLayout.isCharacterKey(keyCode) else {
+            return key.label
+        }
+        return labelStore.label(for: keyCode)
+    }
+
+    private var helpText: String {
+        guard let keyCode = key.keyCode, appState.failedKeyCodes.contains(keyCode) else { return "" }
+        return "快捷键注册失败，可能已被其他 App 占用"
     }
 }
 
@@ -208,8 +224,10 @@ private struct KeyClickOverlay: NSViewRepresentable {
 
 private struct KeyCapView: View {
     let key: KeyboardKey
+    let label: String
     let binding: AppBinding?
     let isSelected: Bool
+    let isFailed: Bool
     let unit: CGFloat
     let height: CGFloat
 
@@ -223,7 +241,7 @@ private struct KeyCapView: View {
                 AppIconView(binding: binding)
                     .frame(width: iconSize, height: iconSize)
             } else {
-                Text(key.label)
+                Text(label)
                     .font(.system(size: keyLabelSize, weight: .medium, design: .rounded))
                     .foregroundStyle(isBindable ? Color.primary.opacity(0.82) : Color.secondary.opacity(0.7))
                     .lineLimit(1)
@@ -281,6 +299,9 @@ private struct KeyCapView: View {
     }
 
     private var borderColor: Color {
+        if isFailed {
+            return Color.red.opacity(0.85)
+        }
         if isSelected {
             return Color.accentColor.opacity(0.85)
         }
@@ -323,7 +344,7 @@ private struct CompactActionBar: View {
 
             Spacer(minLength: 12)
 
-            Text(appState.statusMessage ?? "")
+            Text(statusText)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -346,6 +367,8 @@ private struct CompactActionBar: View {
             .onHover { deleteButtonHoverState.isHovering = $0 }
             .help("清除当前按键绑定")
             .disabled(selectedBinding == nil)
+
+            SettingsMenu(appState: appState)
         }
         .padding(.horizontal, 14)
         .frame(height: 48)
@@ -399,6 +422,13 @@ private struct CompactActionBar: View {
         .frame(height: 34, alignment: .center)
     }
 
+    private var statusText: String {
+        if let statusMessage = appState.statusMessage {
+            return statusMessage
+        }
+        return appState.isHotkeysEnabled ? "" : "切换快捷键已暂停"
+    }
+
     private var shortcutLabel: String {
         guard let keyCode = appState.selectedKeyCode else {
             return "未选"
@@ -417,6 +447,81 @@ private struct CompactActionBar: View {
     private func clearSelectedBinding() {
         guard let keyCode = appState.selectedKeyCode else { return }
         appState.clearBinding(for: keyCode)
+    }
+}
+
+private struct SettingsMenu: View {
+    @ObservedObject var appState: AppState
+
+    var body: some View {
+        Menu {
+            Toggle("启用切换快捷键", isOn: Binding(
+                get: { appState.isHotkeysEnabled },
+                set: { appState.setHotkeysEnabled($0) }
+            ))
+
+            Picker("修饰键", selection: Binding(
+                get: { appState.modifierPreset },
+                set: { appState.setModifierPreset($0) }
+            )) {
+                ForEach(ShortcutModifierPreset.allCases, id: \.self) { preset in
+                    Text(preset.menuTitle).tag(preset)
+                }
+            }
+
+            Picker("再次按下已在前台的 App", selection: Binding(
+                get: { appState.pressAgainAction },
+                set: { appState.setPressAgainAction($0) }
+            )) {
+                ForEach(PressAgainAction.allCases, id: \.self) { action in
+                    Text(action.menuTitle).tag(action)
+                }
+            }
+
+            Divider()
+
+            Toggle(launchAtLoginTitle, isOn: Binding(
+                get: { appState.isLaunchAtLoginEnabled },
+                set: { appState.setLaunchAtLogin($0) }
+            ))
+            .disabled(!appState.canConfigureLaunchAtLogin)
+
+            if appState.launchAtLoginNeedsApproval {
+                Button("在系统设置中允许开机启动…") {
+                    appState.openLoginItemsSettings()
+                }
+            }
+
+            if appState.isAccessibilityTrusted {
+                Button("辅助功能已授权") {}
+                    .disabled(true)
+            } else {
+                Button("授权辅助功能…") {
+                    appState.requestAccessibilityPermission()
+                }
+            }
+
+            Divider()
+
+            Button("退出快捷虾") {
+                NSApp.terminate(nil)
+            }
+            .keyboardShortcut("q")
+        } label: {
+            Image(systemName: "gearshape")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Color.secondary.opacity(0.72))
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .frame(width: 30, height: 28)
+        .help("设置")
+        .onAppear { appState.refreshSystemStatus() }
+    }
+
+    private var launchAtLoginTitle: String {
+        appState.canConfigureLaunchAtLogin ? "开机启动" : "开机启动（需安装到“应用程序”）"
     }
 }
 

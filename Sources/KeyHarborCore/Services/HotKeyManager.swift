@@ -8,27 +8,40 @@ enum HotKeyAction: Equatable {
     case showPanel
 }
 
-struct HotKeyShortcut: Equatable {
+struct HotKeyShortcut: Hashable {
     let keyCode: UInt32
     let modifiers: UInt32
 }
 
-final class HotKeyManager {
-    typealias Handler = (HotKeyAction) -> Void
+struct HotKeyRequest: Equatable {
+    let shortcut: HotKeyShortcut
+    let action: HotKeyAction
+}
 
+protocol HotKeyRegistering: AnyObject {
+    var onAction: ((HotKeyAction) -> Void)? { get set }
+
+    /// Replaces all registered hotkeys and returns the requests the system refused
+    /// (typically because another app already owns the shortcut).
+    @discardableResult
+    func register(_ requests: [HotKeyRequest]) -> [HotKeyRequest]
+    func unregisterAll()
+}
+
+final class HotKeyManager: HotKeyRegistering {
     private struct RegisteredHotKey {
         let action: HotKeyAction
         let reference: EventHotKeyRef
     }
 
+    var onAction: ((HotKeyAction) -> Void)?
+
     private var registeredHotKeys: [UInt32: RegisteredHotKey] = [:]
     private var eventHandler: EventHandlerRef?
     private var nextHotKeyID: UInt32 = 1
     private let signature = HotKeyManager.fourCharacterCode("KHBR")
-    private let handler: Handler
 
-    init(handler: @escaping Handler) {
-        self.handler = handler
+    init() {
         installEventHandler()
     }
 
@@ -39,44 +52,10 @@ final class HotKeyManager {
         }
     }
 
-    func register(
-        bindings: [AppBinding],
-        enabled: Bool,
-        panelShortcut: HotKeyShortcut?,
-        desktopShortcut: HotKeyShortcut?
-    ) {
+    @discardableResult
+    func register(_ requests: [HotKeyRequest]) -> [HotKeyRequest] {
         unregisterAll()
-
-        if let panelShortcut {
-            register(
-                keyCode: panelShortcut.keyCode,
-                modifiers: panelShortcut.modifiers,
-                action: .showPanel
-            )
-        }
-
-        guard enabled else { return }
-
-        if let desktopShortcut {
-            register(
-                keyCode: desktopShortcut.keyCode,
-                modifiers: desktopShortcut.modifiers,
-                action: .toggleDesktop
-            )
-        }
-
-        for binding in bindings {
-            if let desktopShortcut,
-               binding.keyCode == desktopShortcut.keyCode,
-               binding.modifiers == desktopShortcut.modifiers {
-                continue
-            }
-            register(
-                keyCode: binding.keyCode,
-                modifiers: binding.modifiers,
-                action: .appBinding(binding.id)
-            )
-        }
+        return requests.filter { !register(keyCode: $0.shortcut.keyCode, modifiers: $0.shortcut.modifiers, action: $0.action) }
     }
 
     func unregisterAll() {
@@ -87,7 +66,7 @@ final class HotKeyManager {
         nextHotKeyID = 1
     }
 
-    private func register(keyCode: UInt32, modifiers: UInt32, action: HotKeyAction) {
+    private func register(keyCode: UInt32, modifiers: UInt32, action: HotKeyAction) -> Bool {
         let hotKeyIDValue = nextHotKeyID
         nextHotKeyID += 1
 
@@ -104,13 +83,14 @@ final class HotKeyManager {
 
         guard status == noErr, let hotKeyReference else {
             NSLog("keyharbor failed to register hotkey action=%@ keyCode=%u modifiers=%u status=%d", String(describing: action), keyCode, modifiers, status)
-            return
+            return false
         }
 
         registeredHotKeys[hotKeyIDValue] = RegisteredHotKey(
             action: action,
             reference: hotKeyReference
         )
+        return true
     }
 
     private func installEventHandler() {
@@ -155,7 +135,7 @@ final class HotKeyManager {
             return
         }
 
-        handler(hotKey.action)
+        onAction?(hotKey.action)
     }
 
     private static func fourCharacterCode(_ string: String) -> OSType {

@@ -10,9 +10,19 @@ let package = Package(
         .executable(name: "keyharbor", targets: ["keyharbor"])
     ],
     targets: [
+        .target(
+            name: "KeyHarborCore",
+            path: "Sources/KeyHarborCore"
+        ),
         .executableTarget(
             name: "keyharbor",
+            dependencies: ["KeyHarborCore"],
             path: "Sources/keyharbor"
+        ),
+        .testTarget(
+            name: "KeyHarborTests",
+            dependencies: ["KeyHarborCore"],
+            path: "Tests/KeyHarborTests"
         )
     ]
 )

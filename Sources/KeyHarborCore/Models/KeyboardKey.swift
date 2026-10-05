@@ -158,6 +158,16 @@ enum KeyboardLayout {
     static let downArrow = KeyboardKey("↓", keyCode: KeyCodes.downArrow, width: 0.9)
     static let rightArrow = KeyboardKey("→", keyCode: KeyCodes.rightArrow, width: 0.9)
 
+    /// Keys whose printed character depends on the active keyboard layout.
+    static let characterKeyCodes: [UInt32] = rows
+        .flatMap { $0 }
+        .compactMap(\.keyCode)
+        .filter(isCharacterKey)
+
+    static func isCharacterKey(_ keyCode: UInt32) -> Bool {
+        keyCode <= KeyCodes.grave && ![KeyCodes.returnKey, KeyCodes.tab, KeyCodes.space].contains(keyCode)
+    }
+
     static func label(for keyCode: UInt32) -> String {
         for row in rows {
             if let key = row.first(where: { $0.keyCode == keyCode }) {

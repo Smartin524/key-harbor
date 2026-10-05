@@ -1,8 +1,3 @@
-import AppKit
+import KeyHarborCore
 
-private let appDelegate = AppDelegate()
-let application = NSApplication.shared
-application.delegate = appDelegate
-application.setActivationPolicy(.accessory)
-appDelegate.startIfNeeded()
-application.run()
+KeyHarborApp.run()

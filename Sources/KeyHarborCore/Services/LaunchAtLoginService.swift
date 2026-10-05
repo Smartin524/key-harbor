@@ -1,7 +1,15 @@
 import Foundation
 import ServiceManagement
 
-final class LaunchAtLoginService {
+protocol LaunchAtLoginControlling {
+    var canRegisterCurrentApp: Bool { get }
+    var isEnabled: Bool { get }
+    var needsApproval: Bool { get }
+    func setEnabled(_ enabled: Bool) throws
+    func openSystemSettings()
+}
+
+final class LaunchAtLoginService: LaunchAtLoginControlling {
     private let appURL: URL
 
     init(appURL: URL = Bundle.main.bundleURL) {
@@ -34,5 +42,9 @@ final class LaunchAtLoginService {
         } else if SMAppService.mainApp.status == .enabled || SMAppService.mainApp.status == .requiresApproval {
             try SMAppService.mainApp.unregister()
         }
+    }
+
+    func openSystemSettings() {
+        SMAppService.openSystemSettingsLoginItems()
     }
 }

@@ -17,6 +17,9 @@ enum ModifierFormatter {
     }
 
     static func shortcutLabel(keyCode: UInt32, modifiers: UInt32) -> String {
-        "\(label(for: modifiers))\(KeyboardLayout.label(for: keyCode).uppercased())"
+        let keyLabel = keyCode == KeyCodes.space
+            ? "Space"
+            : KeyLabelStore.shared.label(for: keyCode).uppercased()
+        return "\(label(for: modifiers))\(keyLabel)"
     }
 }
