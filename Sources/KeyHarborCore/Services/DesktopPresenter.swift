@@ -5,58 +5,69 @@ protocol DesktopPresenting: AnyObject {
     func toggleDesktop()
 }
 
-/// Pure state machine behind the show/return desktop shortcut.
+/// A desktop session always restores on the next press, regardless of Finder's state.
 struct DesktopToggleState {
-    /// A second press within this interval always returns, even if Finder isn't frontmost yet.
-    static let rapidToggleInterval: TimeInterval = 0.35
-    /// App activations right after showing the desktop come from our own hiding and
-    /// Finder activation, so they must not be mistaken for the user leaving the desktop.
-    static let settleInterval: TimeInterval = 0.6
-
     private(set) var isShowingDesktop = false
-    private(set) var requestedAt: Date?
 
-    /// Returns true when this starts a fresh desktop session (previously hidden apps can be forgotten).
-    mutating func beginShowingDesktop(at now: Date) -> Bool {
-        let isFresh = !isShowingDesktop
+    @discardableResult
+    mutating func beginShowingDesktop() -> Bool {
+        guard !isShowingDesktop else { return false }
         isShowingDesktop = true
-        requestedAt = now
-        return isFresh
+        return true
     }
 
-    func shouldRestore(frontmostIsFinder: Bool, hasRestoreTarget: Bool, now: Date) -> Bool {
-        guard isShowingDesktop else { return false }
-        if frontmostIsFinder { return true }
-        guard hasRestoreTarget, let requestedAt else { return false }
-        return now.timeIntervalSince(requestedAt) <= Self.rapidToggleInterval
-    }
-
-    /// Whether activating another app means the user left the desktop on their own.
-    func shouldReset(afterActivatingFinderOrSelf: Bool, now: Date) -> Bool {
-        guard isShowingDesktop, !afterActivatingFinderOrSelf else { return false }
-        guard let requestedAt else { return true }
-        return now.timeIntervalSince(requestedAt) > Self.settleInterval
+    func shouldReset(afterActivatingDesktopContext: Bool) -> Bool {
+        isShowingDesktop && !afterActivatingDesktopContext
     }
 
     mutating func reset() {
         isShowingDesktop = false
-        requestedAt = nil
     }
 }
 
+/// Local windows are captured before activation so the settings panel cannot cover the desktop.
+struct DesktopWindowSnapshot {
+    let wasKeyWindow: Bool
+    let hide: () -> Void
+    let restore: (_ makeKey: Bool) -> Void
+}
+
+/// Public AppKit operations, injectable so tests never hide or activate real applications.
+struct DesktopEnvironment {
+    var currentProcessIdentifier: pid_t = ProcessInfo.processInfo.processIdentifier
+    var runningApplications: () -> [NSRunningApplication] = { NSWorkspace.shared.runningApplications }
+    var frontmostApplication: () -> NSRunningApplication? = { NSWorkspace.shared.frontmostApplication }
+    var activateCurrentApp: () -> Void = { ApplicationActivation.activateCurrentApp() }
+    var visibleWindows: () -> [DesktopWindowSnapshot] = {
+        (NSApp?.windows ?? []).filter(\.isVisible).map { window in
+            DesktopWindowSnapshot(
+                wasKeyWindow: window.isKeyWindow,
+                hide: { [weak window] in window?.orderOut(nil) },
+                restore: { [weak window] makeKey in
+                    if makeKey { window?.makeKeyAndOrderFront(nil) }
+                    else { window?.orderFront(nil) }
+                }
+            )
+        }
+    }
+    var activationNotifications: NotificationCenter = NSWorkspace.shared.notificationCenter
+}
+
 final class DesktopPresenter: DesktopPresenting {
-    private let finderBundleIdentifier = "com.apple.finder"
-    private let finderURL = URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app")
     private let applicationSwitcher: ApplicationSwitching
+    private let environment: DesktopEnvironment
     private var lastFocusedApplication: NSRunningApplication?
+    private var wasFrontmost = false
     private var hiddenApplications: [NSRunningApplication] = []
+    private var hiddenWindows: [DesktopWindowSnapshot] = []
     private var pendingShowDesktopWorkItem: DispatchWorkItem?
     private var state = DesktopToggleState()
     private var activationObserver: NSObjectProtocol?
 
-    init(applicationSwitcher: ApplicationSwitching) {
+    init(applicationSwitcher: ApplicationSwitching, environment: DesktopEnvironment = DesktopEnvironment()) {
         self.applicationSwitcher = applicationSwitcher
-        activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+        self.environment = environment
+        activationObserver = environment.activationNotifications.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification,
             object: nil,
             queue: .main
@@ -69,129 +80,98 @@ final class DesktopPresenter: DesktopPresenting {
     deinit {
         pendingShowDesktopWorkItem?.cancel()
         if let activationObserver {
-            NSWorkspace.shared.notificationCenter.removeObserver(activationObserver)
+            environment.activationNotifications.removeObserver(activationObserver)
         }
     }
 
     func toggleDesktop() {
-        let shouldRestore = state.shouldRestore(
-            frontmostIsFinder: NSWorkspace.shared.frontmostApplication?.bundleIdentifier == finderBundleIdentifier,
-            hasRestoreTarget: restoreTarget != nil,
-            now: Date()
-        )
-
-        if shouldRestore {
-            restorePreviousApplication()
+        if state.isShowingDesktop {
+            restoreDesktopSession(restoreFocus: true)
         } else {
             showDesktop()
         }
     }
 
     private func handleActivation(of app: NSRunningApplication?) {
-        guard let app else { return }
-        let isFinderOrSelf = app.bundleIdentifier == finderBundleIdentifier
-            || app.processIdentifier == ProcessInfo.processInfo.processIdentifier
-
-        if state.shouldReset(afterActivatingFinderOrSelf: isFinderOrSelf, now: Date()) {
-            resetDesktopState()
-        }
+        guard let app,
+              state.shouldReset(afterActivatingDesktopContext: isDesktopContext(app)),
+              // Ignore delayed notifications for apps that are no longer frontmost.
+              environment.frontmostApplication()?.processIdentifier == app.processIdentifier else { return }
+        restoreDesktopSession(restoreFocus: false)
     }
 
-    private func restorePreviousApplication() {
-        pendingShowDesktopWorkItem?.cancel()
-        let app = restoreTarget
-        restoreHiddenApplications()
-        resetDesktopState()
-        if let app {
-            applicationSwitcher.activate(app)
-        }
-    }
-
-    private var restoreTarget: NSRunningApplication? {
-        guard let lastFocusedApplication, !lastFocusedApplication.isTerminated else { return nil }
-        return lastFocusedApplication
-    }
-
-    private func activateFinder() {
-        if let finder = NSRunningApplication
-            .runningApplications(withBundleIdentifier: finderBundleIdentifier)
-            .first {
-            finder.unhide()
-            ApplicationActivation.activate(finder)
-            return
-        }
-
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.activates = true
-        NSWorkspace.shared.openApplication(at: finderURL, configuration: configuration) { _, error in
-            if error != nil {
-                NSSound.beep()
-            }
-        }
-    }
-
-    private func hideVisibleApplications() {
-        let visibleApplications = NSWorkspace.shared.runningApplications.filter {
-            shouldHide($0) && !$0.isHidden
-        }
-
-        for app in visibleApplications {
-            rememberHiddenApplication(app)
-            app.hide()
-        }
-    }
-
-    private func rememberHiddenApplication(_ app: NSRunningApplication) {
-        guard !hiddenApplications.contains(where: { $0.processIdentifier == app.processIdentifier }) else {
-            return
-        }
-        hiddenApplications.append(app)
-    }
-
-    private func restoreHiddenApplications() {
-        for app in hiddenApplications where !app.isTerminated {
-            app.unhide()
-        }
-    }
-
-    private func shouldHide(_ app: NSRunningApplication) -> Bool {
-        guard app.activationPolicy == .regular else { return false }
-        return app.bundleIdentifier != finderBundleIdentifier
+    private func isDesktopContext(_ app: NSRunningApplication) -> Bool {
+        app.processIdentifier == environment.currentProcessIdentifier || app.bundleIdentifier == "com.apple.finder"
     }
 
     private func showDesktop() {
-        pendingShowDesktopWorkItem?.cancel()
-        if state.beginShowingDesktop(at: Date()) {
-            hiddenApplications.removeAll()
-        }
-
-        lastFocusedApplication = frontmostRestorableApplication()
-        hideVisibleApplications()
-        activateFinder()
+        guard state.beginShowingDesktop() else { return }
+        applicationSwitcher.cancelPendingActivation()
+        let frontmost = environment.frontmostApplication()
+        wasFrontmost = frontmost?.processIdentifier == environment.currentProcessIdentifier
+        lastFocusedApplication = frontmost.flatMap { shouldHide($0) ? $0 : nil }
+        // Freeze the snapshot once. A delayed retry must not hide newly opened apps.
+        hiddenApplications = environment.runningApplications().filter { shouldHide($0) && !$0.isHidden }
+        hiddenWindows = environment.visibleWindows()
+        hiddenWindows.forEach { $0.hide() }
+        environment.activateCurrentApp()
+        hideSnapshot()
 
         let workItem = DispatchWorkItem { [weak self] in
             guard let self, self.state.isShowingDesktop else { return }
-            self.hideVisibleApplications()
-            self.activateFinder()
+            let frontmost = self.environment.frontmostApplication()
+            if frontmost?.processIdentifier == self.environment.currentProcessIdentifier {
+                self.hideSnapshot()
+            } else if frontmost?.bundleIdentifier != "com.apple.finder" {
+                self.restoreDesktopSession(restoreFocus: false)
+            }
+            // Clicking the desktop activates Finder. Keep the session and do not hide it again.
         }
         pendingShowDesktopWorkItem = workItem
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: workItem)
     }
 
-    private func frontmostRestorableApplication() -> NSRunningApplication? {
-        guard let app = NSWorkspace.shared.frontmostApplication,
-              shouldHide(app) else {
-            return nil
-        }
+    private func shouldHide(_ app: NSRunningApplication) -> Bool {
+        app.activationPolicy == .regular && !app.isTerminated
+            && app.processIdentifier != environment.currentProcessIdentifier
+    }
 
-        return app
+    private func hideSnapshot() {
+        for app in hiddenApplications where !app.isTerminated && !app.isHidden {
+            app.hide()
+        }
+    }
+
+    private func restoreDesktopSession(restoreFocus: Bool) {
+        let applications = hiddenApplications
+        let windows = hiddenWindows
+        let previous = lastFocusedApplication
+        let restoreOwnFocus = restoreFocus && wasFrontmost
+        // Clear first: restoring windows can itself produce activation notifications.
+        resetDesktopState()
+        for app in applications where !app.isTerminated && app.isHidden {
+            app.unhide()
+        }
+        // The floating settings panel normally stays hidden after focus leaves the app.
+        // Restore it only for an explicit second toggle, not when the user selects another app.
+        guard restoreFocus else { return }
+        for window in windows {
+            window.restore(restoreOwnFocus && window.wasKeyWindow)
+        }
+        if let previous, !previous.isTerminated {
+            applicationSwitcher.activate(previous)
+        } else if restoreOwnFocus {
+            environment.activateCurrentApp()
+        }
     }
 
     private func resetDesktopState() {
         pendingShowDesktopWorkItem?.cancel()
         pendingShowDesktopWorkItem = nil
         lastFocusedApplication = nil
+        wasFrontmost = false
         hiddenApplications.removeAll()
+        hiddenWindows.removeAll()
         state.reset()
     }
 }

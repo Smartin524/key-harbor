@@ -4,6 +4,7 @@ import ApplicationServices
 protocol ApplicationSwitching: AnyObject {
     func openOrActivate(_ binding: AppBinding, at url: URL, pressAgainAction: PressAgainAction)
     func activate(_ runningApp: NSRunningApplication)
+    func cancelPendingActivation()
 }
 
 /// Finds a binding's app on disk, falling back to its bundle identifier when the
@@ -41,9 +42,33 @@ enum ApplicationActivation {
 }
 
 final class ApplicationSwitcher: ApplicationSwitching {
+    typealias ApplicationOpener = (
+        URL, NSWorkspace.OpenConfiguration, @escaping (NSRunningApplication?, Error?) -> Void
+    ) -> Void
+
     private let focusRetryDelays: [TimeInterval] = [0.08, 0.24, 0.50]
+    private let applicationOpener: ApplicationOpener
+    private let applicationActivator: (NSRunningApplication) -> Void
+    private let isAccessibilityTrusted: () -> Bool
     private var requestGeneration = 0
     private var pendingFocusWorkItems: [DispatchWorkItem] = []
+
+    init(
+        applicationOpener: @escaping ApplicationOpener = { url, configuration, completion in
+            NSWorkspace.shared.openApplication(
+                at: url, configuration: configuration, completionHandler: completion
+            )
+        },
+        applicationActivator: @escaping (NSRunningApplication) -> Void = { app in
+            app.unhide()
+            ApplicationActivation.activate(app)
+        },
+        isAccessibilityTrusted: @escaping () -> Bool = { AccessibilityPermission.isTrusted }
+    ) {
+        self.applicationOpener = applicationOpener
+        self.applicationActivator = applicationActivator
+        self.isAccessibilityTrusted = isAccessibilityTrusted
+    }
 
     deinit {
         cancelPendingFocusWorkItems()
@@ -70,10 +95,13 @@ final class ApplicationSwitcher: ApplicationSwitching {
         activate(runningApp, generation: generation)
     }
 
+    func cancelPendingActivation() {
+        _ = beginRequest()
+    }
+
     private func activate(_ runningApp: NSRunningApplication, generation: Int) {
         guard isCurrentRequest(generation), !runningApp.isTerminated else { return }
-        runningApp.unhide()
-        ApplicationActivation.activate(runningApp)
+        applicationActivator(runningApp)
         scheduleFocusRetries(for: runningApp, generation: generation)
     }
 
@@ -83,8 +111,10 @@ final class ApplicationSwitcher: ApplicationSwitching {
         generation: Int
     ) {
         let configuration = NSWorkspace.OpenConfiguration()
-        configuration.activates = true
-        NSWorkspace.shared.openApplication(at: url, configuration: configuration) { [weak self] app, error in
+        // Launch in the background. Only the latest request may activate its result;
+        // an obsolete, slow launch must not steal focus before its completion is checked.
+        configuration.activates = false
+        applicationOpener(url, configuration) { [weak self] app, error in
             DispatchQueue.main.async {
                 guard let self, self.isCurrentRequest(generation) else { return }
 
@@ -100,7 +130,7 @@ final class ApplicationSwitcher: ApplicationSwitching {
     }
 
     private func scheduleFocusRetries(for runningApp: NSRunningApplication, generation: Int) {
-        guard AccessibilityPermission.isTrusted else {
+        guard isAccessibilityTrusted() else {
             return
         }
 
@@ -141,7 +171,7 @@ final class ApplicationSwitcher: ApplicationSwitching {
         case .hide:
             runningApp.hide()
         case .closeWindow:
-            guard AccessibilityPermission.isTrusted,
+            guard isAccessibilityTrusted(),
                   closeFrontWindow(of: runningApp) else {
                 runningApp.hide()
                 return

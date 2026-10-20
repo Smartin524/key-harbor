@@ -20,12 +20,14 @@ private final class FakeHotKeyRegistrar: HotKeyRegistering {
 
 private final class FakeSwitcher: ApplicationSwitching {
     var opened: [(binding: AppBinding, url: URL, action: PressAgainAction)] = []
+    var pendingActivationCancellations = 0
 
     func openOrActivate(_ binding: AppBinding, at url: URL, pressAgainAction: PressAgainAction) {
         opened.append((binding, url, pressAgainAction))
     }
 
     func activate(_ runningApp: NSRunningApplication) {}
+    func cancelPendingActivation() { pendingActivationCancellations += 1 }
 }
 
 private final class FakeDesktopPresenter: DesktopPresenting {
@@ -76,7 +78,14 @@ final class AppStateTests: XCTestCase {
     ) throws -> (AppState, ConfigStore) {
         let store = ConfigStore(configURL: temporaryDirectory.appendingPathComponent("config.json"))
         try store.save(AppConfig(version: AppConfig.currentVersion, hotkeysEnabled: hotkeysEnabled, bindings: bindings))
-        let state = AppState(
+        return (loadState(from: store, locator: locator), store)
+    }
+
+    private func loadState(
+        from store: ConfigStore,
+        locator: AppLocator = AppLocator(fileExists: { _ in true }, urlForBundleIdentifier: { _ in nil })
+    ) -> AppState {
+        AppState(
             store: store,
             switcher: switcher,
             desktopPresenter: desktop,
@@ -85,7 +94,6 @@ final class AppStateTests: XCTestCase {
             appLocator: locator,
             isAccessibilityTrusted: { false }
         )
-        return (state, store)
     }
 
     private func binding(_ name: String, key: UInt32, path: String? = nil) -> AppBinding {
@@ -110,6 +118,65 @@ final class AppStateTests: XCTestCase {
         XCTAssertFalse(state.isLaunchAtLoginEnabled)
     }
 
+    func testFirstRunPersistsBeforeOnlyEnablingLoginItem() throws {
+        let store = ConfigStore(configURL: temporaryDirectory.appendingPathComponent("config.json"))
+        let first = loadState(from: store)
+        XCTAssertTrue(first.isFirstLaunch)
+        XCTAssertTrue(launchAtLogin.setCalls.isEmpty)
+        first.setLaunchAtLogin(true)
+
+        let next = loadState(from: store)
+        XCTAssertFalse(next.isFirstLaunch, "A login launch must not be treated as another first run")
+        XCTAssertEqual(next.bindings, first.bindings, "Saving the first run must preserve the same default binding IDs")
+        XCTAssertEqual(launchAtLogin.setCalls, [true])
+    }
+
+    func testFirstRunSaveFailureRemainsVisibleAndDoesNotRegisterHotkeys() throws {
+        try FileManager.default.createDirectory(at: temporaryDirectory, withIntermediateDirectories: true)
+        let blocker = temporaryDirectory.appendingPathComponent("not-a-directory")
+        try Data("occupied".utf8).write(to: blocker)
+        let store = ConfigStore(configURL: blocker.appendingPathComponent("config.json"))
+
+        let state = loadState(from: store)
+
+        XCTAssertTrue(state.isFirstLaunch)
+        XCTAssertTrue(state.statusMessage?.hasPrefix("保存初始配置失败：") == true)
+        state.refreshSystemStatus()
+        XCTAssertTrue(state.statusMessage?.hasPrefix("保存初始配置失败：") == true)
+        XCTAssertTrue(registrar.registered.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: blocker), Data("occupied".utf8))
+    }
+
+    func testCorruptConfigKeepsBackupAndRecoveryMessage() throws {
+        try FileManager.default.createDirectory(at: temporaryDirectory, withIntermediateDirectories: true)
+        let configURL = temporaryDirectory.appendingPathComponent("config.json")
+        let original = Data("{invalid".utf8)
+        try original.write(to: configURL)
+        let store = ConfigStore(configURL: configURL)
+
+        let state = loadState(from: store)
+
+        XCTAssertFalse(state.isFirstLaunch)
+        XCTAssertEqual(state.statusMessage, "配置文件损坏，已备份并恢复默认")
+        guard case .corrupted(let backupURL?) = store.lastLoadIssue else {
+            return XCTFail("Expected an intact backup of the corrupt configuration")
+        }
+        XCTAssertEqual(try Data(contentsOf: backupURL), original)
+    }
+
+    func testPanelShortcutCancelsPendingActivationBeforeShowingEvenWhenPaused() throws {
+        let (state, _) = try makeState(bindings: [], hotkeysEnabled: false)
+        var shows = 0
+        state.onShowPanel = { [self] in
+            XCTAssertEqual(switcher.pendingActivationCancellations, 1)
+            shows += 1
+        }
+
+        state.handleHotKey(.showPanel)
+
+        XCTAssertEqual(shows, 1)
+    }
+
     func testPausingKeepsOnlyThePanelShortcut() throws {
         let (state, store) = try makeState(bindings: [binding("Notes", key: KeyCodes.n)])
         state.registerHotkeys()
@@ -119,6 +186,41 @@ final class AppStateTests: XCTestCase {
 
         XCTAssertEqual(registrar.registered.map(\.action), [.showPanel])
         XCTAssertFalse(store.load().hotkeysEnabled)
+    }
+
+    func testOptionZAndOptionTAreBlocked() throws {
+        let legacyT = binding("Legacy", key: KeyCodes.t)
+        let (state, _) = try makeState(bindings: [legacyT])
+        state.registerHotkeys()
+
+        XCTAssertTrue(state.isBlockedShortcutKey(KeyCodes.z))
+        XCTAssertTrue(state.isBlockedShortcutKey(KeyCodes.t))
+        XCTAssertFalse(state.isBlockedShortcutKey(KeyCodes.n))
+        XCTAssertTrue(state.isReservedShortcutKey(KeyCodes.t))
+        XCTAssertNil(state.binding(for: KeyCodes.t))
+        XCTAssertFalse(registrar.registered.contains { $0.action == .appBinding(legacyT.id) },
+                       "a blocked binding was still registered")
+        XCTAssertTrue(registrar.registered.contains { $0.action == .showPanel }, "⌥⇧Z panel shortcut must keep working")
+
+        XCTAssertFalse(state.saveBinding(binding("New", key: KeyCodes.z)))
+        XCTAssertEqual(state.shortcutModifiers(for: KeyCodes.z), UInt32(optionKey))
+    }
+
+    func testBlockOnlyAppliesToOptionModifier() throws {
+        let (state, _) = try makeState(bindings: [])
+        state.setModifierPreset(.controlOption)
+
+        XCTAssertFalse(state.isBlockedShortcutKey(KeyCodes.t))
+        XCTAssertTrue(state.saveBinding(AppBinding(
+            displayName: "T App",
+            bundleIdentifier: "com.example.t",
+            appPath: "/Applications/T App.app",
+            keyCode: KeyCodes.t,
+            modifiers: ShortcutModifierPreset.controlOption.modifiers
+        )))
+
+        state.setModifierPreset(.option)
+        XCTAssertEqual(state.modifierPreset, .controlOption, "switching back to ⌥ would land on blocked ⌥T")
     }
 
     func testRejectsReservedAndDuplicateShortcuts() throws {
@@ -160,6 +262,55 @@ final class AppStateTests: XCTestCase {
             action: .toggleDesktop
         )))
         XCTAssertEqual(store.load().modifierPreset, .controlOption)
+    }
+
+    func testChangingModifierRejectsCollisionsWithoutChangingConfigOrRegistrations() throws {
+        let notes = binding("Notes", key: KeyCodes.n)
+        let other = AppBinding(
+            displayName: "Other", bundleIdentifier: "com.example.other",
+            appPath: "/Applications/Other.app", keyCode: KeyCodes.n,
+            modifiers: ShortcutModifierPreset.hyper.modifiers
+        )
+        let (state, store) = try makeState(bindings: [notes, other])
+        state.registerHotkeys()
+        let originalConfig = store.load()
+        let originalRegistrations = registrar.registered
+
+        state.setModifierPreset(.controlOption)
+
+        XCTAssertEqual(state.modifierPreset, .option)
+        XCTAssertEqual(state.bindings, [notes, other])
+        XCTAssertEqual(store.load(), originalConfig)
+        XCTAssertEqual(registrar.registered, originalRegistrations)
+        XCTAssertTrue(state.statusMessage?.contains("重复") == true)
+
+        state.clearBinding(for: KeyCodes.n)
+        state.setModifierPreset(.controlOption)
+        XCTAssertEqual(state.modifierPreset, .controlOption)
+        XCTAssertEqual(state.bindings.count, 1)
+        XCTAssertEqual(state.bindings.first?.id, other.id)
+        XCTAssertEqual(state.bindings.first?.modifiers, ShortcutModifierPreset.controlOption.modifiers)
+    }
+
+    func testChangingModifierRejectsNewDesktopShortcutCollision() throws {
+        let alternateSpace = AppBinding(
+            displayName: "Other", bundleIdentifier: "com.example.other",
+            appPath: "/Applications/Other.app", keyCode: KeyCodes.space,
+            modifiers: ShortcutModifierPreset.hyper.modifiers
+        )
+        let (state, store) = try makeState(bindings: [alternateSpace])
+        state.registerHotkeys()
+        let originalConfig = store.load()
+        let originalRegistrations = registrar.registered
+        XCTAssertTrue(originalRegistrations.contains { $0.action == .appBinding(alternateSpace.id) })
+
+        state.setModifierPreset(.controlOption)
+
+        XCTAssertEqual(state.modifierPreset, .option)
+        XCTAssertEqual(state.bindings, [alternateSpace])
+        XCTAssertEqual(store.load(), originalConfig)
+        XCTAssertEqual(registrar.registered, originalRegistrations)
+        XCTAssertTrue(state.statusMessage?.contains("保留快捷键") == true)
     }
 
     func testClearOnlyRemovesTheCurrentModifierBinding() throws {
@@ -222,28 +373,17 @@ final class AppStateTests: XCTestCase {
 final class DesktopToggleStateTests: XCTestCase {
     func testLeavingTheDesktopManuallyResetsState() {
         var state = DesktopToggleState()
-        let start = Date()
-        XCTAssertTrue(state.beginShowingDesktop(at: start))
-
-        // Activations caused by our own hiding right after the request are ignored.
-        XCTAssertFalse(state.shouldReset(afterActivatingFinderOrSelf: false, now: start.addingTimeInterval(0.1)))
-        // Finder becoming active never counts as leaving.
-        XCTAssertFalse(state.shouldReset(afterActivatingFinderOrSelf: true, now: start.addingTimeInterval(5)))
-        // The user clicking into another app later does.
-        XCTAssertTrue(state.shouldReset(afterActivatingFinderOrSelf: false, now: start.addingTimeInterval(5)))
+        XCTAssertTrue(state.beginShowingDesktop())
+        XCTAssertFalse(state.shouldReset(afterActivatingDesktopContext: true))
+        XCTAssertTrue(state.shouldReset(afterActivatingDesktopContext: false))
     }
 
     func testRestoreRules() {
         var state = DesktopToggleState()
-        let start = Date()
-        XCTAssertFalse(state.shouldRestore(frontmostIsFinder: true, hasRestoreTarget: true, now: start))
-
-        _ = state.beginShowingDesktop(at: start)
-        XCTAssertTrue(state.shouldRestore(frontmostIsFinder: true, hasRestoreTarget: false, now: start.addingTimeInterval(10)))
-        XCTAssertTrue(state.shouldRestore(frontmostIsFinder: false, hasRestoreTarget: true, now: start.addingTimeInterval(0.2)))
-        XCTAssertFalse(state.shouldRestore(frontmostIsFinder: false, hasRestoreTarget: true, now: start.addingTimeInterval(1)))
-
-        XCTAssertFalse(state.beginShowingDesktop(at: start), "a repeat request is not a fresh session")
+        XCTAssertFalse(state.isShowingDesktop)
+        XCTAssertTrue(state.beginShowingDesktop())
+        XCTAssertTrue(state.isShowingDesktop)
+        XCTAssertFalse(state.beginShowingDesktop(), "a repeat request must retain the original snapshot")
         state.reset()
         XCTAssertFalse(state.isShowingDesktop)
     }

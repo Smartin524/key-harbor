@@ -24,6 +24,13 @@ final class AppState: ObservableObject {
         modifiers: UInt32(optionKey) | UInt32(shiftKey)
     )
 
+    /// Shortcuts already taken by other tools on this Mac. They can't be bound and
+    /// are shown greyed out on the keyboard.
+    static let blockedShortcuts: Set<HotKeyShortcut> = [
+        HotKeyShortcut(keyCode: KeyCodes.z, modifiers: UInt32(optionKey)),
+        HotKeyShortcut(keyCode: KeyCodes.t, modifiers: UInt32(optionKey))
+    ]
+
     private let store: ConfigStore
     private let switcher: ApplicationSwitching
     private let desktopPresenter: DesktopPresenting
@@ -57,6 +64,16 @@ final class AppState: ObservableObject {
         self.pressAgainAction = config.pressAgainAction
         self.isFirstLaunch = !store.configExistedAtLastLoad
         self.selectedKeyCode = KeyCodes.w
+
+        // Persist the first run even when the user only enables the system login item.
+        // Keep isFirstLaunch true for this launch, but not for the next login launch.
+        if isFirstLaunch {
+            do {
+                try store.save(config)
+            } catch {
+                statusMessage = "保存初始配置失败：\(error.localizedDescription)"
+            }
+        }
 
         if case .corrupted(let backupURL) = store.lastLoadIssue {
             statusMessage = backupURL == nil
@@ -94,7 +111,9 @@ final class AppState: ObservableObject {
         if isHotkeysEnabled {
             let desktopShortcut = desktopShortcut
             requests.append(HotKeyRequest(shortcut: desktopShortcut, action: .toggleDesktop))
-            for binding in bindings where binding.shortcut != desktopShortcut && binding.shortcut != panelShortcut {
+            for binding in bindings where binding.shortcut != desktopShortcut
+                && binding.shortcut != panelShortcut
+                && !Self.blockedShortcuts.contains(binding.shortcut) {
                 requests.append(HotKeyRequest(shortcut: binding.shortcut, action: .appBinding(binding.id)))
             }
         }
@@ -128,6 +147,23 @@ final class AppState: ObservableObject {
 
     func setModifierPreset(_ preset: ShortcutModifierPreset) {
         guard preset != modifierPreset else { return }
+        let newDesktopShortcut = HotKeyShortcut(keyCode: KeyCodes.space, modifiers: preset.modifiers)
+        var shortcuts = Set<HotKeyShortcut>()
+        for binding in bindings {
+            let shortcut = HotKeyShortcut(keyCode: binding.keyCode, modifiers: preset.modifiers)
+            if shortcut == newDesktopShortcut || shortcut == panelShortcut {
+                statusMessage = "无法更改：\(shortcutLabel(shortcut)) 是保留快捷键"
+                return
+            }
+            if Self.blockedShortcuts.contains(shortcut) {
+                statusMessage = "无法更改：\(shortcutLabel(shortcut)) 已被其他快捷键占用"
+                return
+            }
+            guard shortcuts.insert(shortcut).inserted else {
+                statusMessage = "无法更改：\(shortcutLabel(shortcut)) 会重复，请先清除其中一个绑定"
+                return
+            }
+        }
         var config = currentConfig
         config.modifierPreset = preset
         config.bindings = bindings.map { binding in
@@ -208,6 +244,11 @@ final class AppState: ObservableObject {
             return false
         }
 
+        if Self.blockedShortcuts.contains(binding.shortcut) {
+            statusMessage = "\(shortcutLabel(binding.shortcut)) 已被其他快捷键占用"
+            return false
+        }
+
         if hasDuplicateShortcut(binding.shortcut, excluding: binding.id) {
             statusMessage = "这个快捷键已经被其他应用使用了"
             return false
@@ -229,7 +270,9 @@ final class AppState: ObservableObject {
 
     func bindApplication(at url: URL, to keyCode: UInt32) {
         guard !isReservedShortcutKey(keyCode) else {
-            statusMessage = isPanelShortcutKey(keyCode)
+            statusMessage = isBlockedShortcutKey(keyCode)
+                ? "\(shortcutLabel(HotKeyShortcut(keyCode: keyCode, modifiers: appModifiers))) 已被其他快捷键占用"
+                : isPanelShortcutKey(keyCode)
                 ? "\(shortcutLabel(panelShortcut)) 已用于打开快捷虾面板"
                 : "\(shortcutLabel(desktopShortcut)) 已用于显示/返回桌面"
             return
@@ -276,12 +319,19 @@ final class AppState: ObservableObject {
         keyCode == panelShortcut.keyCode
     }
 
+    /// Whether the current modifier plus this key is one of `blockedShortcuts`.
+    func isBlockedShortcutKey(_ keyCode: UInt32?) -> Bool {
+        guard let keyCode else { return false }
+        return Self.blockedShortcuts.contains(HotKeyShortcut(keyCode: keyCode, modifiers: appModifiers))
+    }
+
     func isReservedShortcutKey(_ keyCode: UInt32?) -> Bool {
-        isPanelShortcutKey(keyCode) || isDesktopShortcutKey(keyCode)
+        isBlockedShortcutKey(keyCode) || isPanelShortcutKey(keyCode) || isDesktopShortcutKey(keyCode)
     }
 
     func shortcutModifiers(for keyCode: UInt32) -> UInt32 {
-        isPanelShortcutKey(keyCode) ? panelShortcut.modifiers : appModifiers
+        if isBlockedShortcutKey(keyCode) { return appModifiers }
+        return isPanelShortcutKey(keyCode) ? panelShortcut.modifiers : appModifiers
     }
 
     // MARK: - Hotkey handling
@@ -292,6 +342,7 @@ final class AppState: ObservableObject {
             guard isHotkeysEnabled else { return }
             desktopPresenter.toggleDesktop()
         case .showPanel:
+            switcher.cancelPendingActivation()
             onShowPanel?()
         case .appBinding(let bindingID):
             openBinding(bindingID)

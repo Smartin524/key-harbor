@@ -65,6 +65,7 @@
 
 - `修饰键 + Space`：显示/返回桌面
 - `Option + Shift + Z`：打开快捷虾面板
+- `Option + Z`、`Option + T`：已被其他快捷键占用，键盘上以灰色显示（仅在修饰键为 ⌥ 时）
 
 ### 从源码安装
 
@@ -162,6 +163,7 @@ The following shortcuts are reserved and cannot be assigned to another app:
 
 - `Modifier + Space`: Show/return from the desktop
 - `Option + Shift + Z`: Open the KeyHarbor panel
+- `Option + Z`, `Option + T`: Taken by other shortcuts and shown greyed out (only with the ⌥ modifier)
 
 ### Install from source
 

@@ -153,6 +153,7 @@ private struct KeyCapButton: View {
             binding: key.keyCode.flatMap { appState.binding(for: $0) },
             isSelected: key.keyCode == appState.selectedKeyCode,
             isFailed: key.keyCode.map { appState.failedKeyCodes.contains($0) } ?? false,
+            isBlocked: appState.isBlockedShortcutKey(key.keyCode),
             unit: unit,
             height: height ?? unit
         )
@@ -187,7 +188,11 @@ private struct KeyCapButton: View {
     }
 
     private var helpText: String {
-        guard let keyCode = key.keyCode, appState.failedKeyCodes.contains(keyCode) else { return "" }
+        guard let keyCode = key.keyCode else { return "" }
+        if appState.isBlockedShortcutKey(keyCode) {
+            return "已被其他快捷键占用，不能绑定"
+        }
+        guard appState.failedKeyCodes.contains(keyCode) else { return "" }
         return "快捷键注册失败，可能已被其他 App 占用"
     }
 }
@@ -228,11 +233,12 @@ private struct KeyCapView: View {
     let binding: AppBinding?
     let isSelected: Bool
     let isFailed: Bool
+    let isBlocked: Bool
     let unit: CGFloat
     let height: CGFloat
 
     private var isBindable: Bool {
-        key.keyCode != nil
+        key.keyCode != nil && !isBlocked
     }
 
     var body: some View {
@@ -388,7 +394,15 @@ private struct CompactActionBar: View {
                 .font(.system(size: 15, weight: .semibold, design: .rounded))
                 .frame(minWidth: 48, alignment: .leading)
 
-            if appState.isPanelShortcutKey(appState.selectedKeyCode) {
+            if appState.isBlockedShortcutKey(appState.selectedKeyCode) {
+                Image(systemName: "nosign")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(.secondary)
+
+                Text("已被其他快捷键占用")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+            } else if appState.isPanelShortcutKey(appState.selectedKeyCode) {
                 Image(systemName: "rectangle.on.rectangle")
                     .font(.system(size: 18, weight: .medium))
                     .foregroundStyle(Color.accentColor)

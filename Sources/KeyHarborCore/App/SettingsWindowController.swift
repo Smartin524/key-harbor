@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// Spotlight-style panel: Esc or ⌘W hides it, ⌘Q quits, and it hides itself when
-/// it loses focus.
+/// Spotlight-style panel: Esc, ⌘W or the close button hides it, ⌘Q quits, and it
+/// hides itself when it loses focus.
 final class KeyHarborPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
@@ -143,9 +143,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         ]
         window.contentView = container
         window.delegate = self
-        for buttonType: NSWindow.ButtonType in [.closeButton, .miniaturizeButton, .zoomButton] {
-            window.standardWindowButton(buttonType)?.isHidden = true
-        }
         return window
     }
 
