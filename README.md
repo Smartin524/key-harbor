@@ -69,7 +69,7 @@
 
 ### 从源码安装
 
-要求：macOS 13 或更高版本，以及 Xcode Command Line Tools。
+要求：macOS 26 或更高版本，以及 Xcode。
 
 ```bash
 git clone https://github.com/Smartin524/KeyHarbor.git
@@ -167,7 +167,7 @@ The following shortcuts are reserved and cannot be assigned to another app:
 
 ### Install from source
 
-Requirements: macOS 13 or later and Xcode Command Line Tools.
+Requirements: macOS 26 or later and Xcode.
 
 ```bash
 git clone https://github.com/Smartin524/KeyHarbor.git

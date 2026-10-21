@@ -60,10 +60,11 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
         guard let window else { return }
         appState.refreshSystemStatus()
+        appState.refreshStaleAppPaths()
         prepareForSpotlightStylePresentation(window)
         window.makeKeyAndOrderFront(nil)
         window.orderFrontRegardless()
-        ApplicationActivation.activateCurrentApp()
+        NSApp.activate()
     }
 
     func toggleWindow() {
@@ -89,46 +90,26 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     private func makeWindow() -> NSWindow {
-        let contentView = KeyboardSettingsView(appState: appState)
-        let hostingView = NSHostingView(rootView: contentView)
-        hostingView.translatesAutoresizingMaskIntoConstraints = false
-
-        let visualEffectView = NSVisualEffectView()
-        visualEffectView.material = .underWindowBackground
-        visualEffectView.blendingMode = .behindWindow
-        visualEffectView.state = .active
-        visualEffectView.translatesAutoresizingMaskIntoConstraints = false
-
-        let container = NSView()
-        container.wantsLayer = true
-        container.layer?.cornerRadius = 22
-        container.layer?.masksToBounds = true
-        container.addSubview(visualEffectView)
-        container.addSubview(hostingView)
-
-        NSLayoutConstraint.activate([
-            visualEffectView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            visualEffectView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            visualEffectView.topAnchor.constraint(equalTo: container.topAnchor),
-            visualEffectView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            hostingView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            hostingView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            hostingView.topAnchor.constraint(equalTo: container.topAnchor),
-            hostingView.bottomAnchor.constraint(equalTo: container.bottomAnchor)
-        ])
+        let hostingView = NSHostingView(rootView: KeyboardSettingsView(appState: appState))
 
         let window = KeyHarborPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 960, height: 450),
+            contentRect: NSRect(x: 0, y: 0, width: 960, height: 482),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
         window.title = "快捷虾"
         window.titleVisibility = .hidden
+        // An empty unified toolbar gives the window the system's standard traffic-light
+        // size, inset and corner radius, matching apps like Notes.
+        let toolbar = NSToolbar(identifier: "KeyHarborPanelToolbar")
+        toolbar.displayMode = .iconOnly
+        window.toolbar = toolbar
+        window.toolbarStyle = .unified
+        window.titlebarSeparatorStyle = .none
         window.titlebarAppearsTransparent = true
-        window.isOpaque = false
-        window.backgroundColor = .clear
-        window.hasShadow = true
+        // A grey backdrop (as behind pages in Preview) gives the light glass key caps contrast.
+        window.backgroundColor = .underPageBackgroundColor
         window.isReleasedWhenClosed = false
         window.isMovableByWindowBackground = false
         window.isRestorable = false
@@ -141,7 +122,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             .ignoresCycle,
             .transient
         ]
-        window.contentView = container
+        window.contentView = hostingView
         window.delegate = self
         return window
     }

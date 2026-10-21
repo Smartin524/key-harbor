@@ -17,7 +17,7 @@ struct KeyboardSettingsView: View {
             }
             .frame(height: 48)
         }
-        .padding(.top, 24)
+        .padding(.top, 8)
         .padding(.horizontal, 24)
         .padding(.bottom, 20)
         .foregroundStyle(.primary)
@@ -48,6 +48,8 @@ private struct KeyboardView: View {
             let unit = KeyboardSizing.unit(for: geometry.size.width)
             let spacing = KeyboardSizing.spacing(for: unit)
 
+            // Spacing 0 keeps neighbouring glass key caps from merging into each other.
+            GlassEffectContainer(spacing: 0) {
             VStack(spacing: spacing) {
                 ForEach(Array(KeyboardLayout.rows.enumerated()), id: \.offset) { _, row in
                     KeyboardRowView(
@@ -63,6 +65,7 @@ private struct KeyboardView: View {
                     spacing: spacing,
                     appState: appState
                 )
+            }
             }
             .frame(width: KeyboardSizing.contentWidth(for: geometry.size.width))
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
@@ -249,15 +252,18 @@ private struct KeyCapView: View {
             } else {
                 Text(label)
                     .font(.system(size: keyLabelSize, weight: .medium, design: .rounded))
-                    .foregroundStyle(isBindable ? Color.primary.opacity(0.82) : Color.secondary.opacity(0.7))
+                    .foregroundStyle(isBindable ? Color.primary.opacity(0.82) : Color.secondary.opacity(0.45))
                     .lineLimit(1)
             }
         }
         .frame(width: unit * key.width, height: height)
-        .background(background)
-        .overlay(border)
-        .opacity(isBindable ? 1 : 0.42)
-        .contentShape(RoundedRectangle(cornerRadius: 8))
+        .modifier(KeyCapSurface(
+            isBindable: isBindable,
+            isBlocked: isBlocked,
+            isSelected: isSelected,
+            isFailed: isFailed
+        ))
+        .contentShape(RoundedRectangle(cornerRadius: KeyCapSurface.cornerRadius))
         .transaction { transaction in
             transaction.animation = nil
         }
@@ -278,44 +284,47 @@ private struct KeyCapView: View {
         key.width > 1.3 ? 36 : 34
     }
 
-    private var background: some View {
-        RoundedRectangle(cornerRadius: 8)
-            .fill(backgroundColor)
-            .shadow(color: Color.black.opacity(shadowOpacity), radius: 5, y: 3)
+}
+
+/// Liquid Glass key caps; unavailable keys are drawn recessed instead.
+private struct KeyCapSurface: ViewModifier {
+    static let cornerRadius: CGFloat = 9
+
+    let isBindable: Bool
+    let isBlocked: Bool
+    let isSelected: Bool
+    let isFailed: Bool
+
+    func body(content: Content) -> some View {
+        if !isBindable {
+            // Unavailable keys are recessed rather than glass, so they read as inactive
+            // in both appearances; blocked shortcuts also get a dashed outline.
+            content
+                .background(
+                    RoundedRectangle(cornerRadius: Self.cornerRadius)
+                        .fill(Color.primary.opacity(isSelected ? 0.10 : 0.06))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: Self.cornerRadius)
+                        .strokeBorder(
+                            isSelected ? Color.accentColor.opacity(0.7) : Color.primary.opacity(isBlocked ? 0.28 : 0.08),
+                            style: StrokeStyle(lineWidth: isBlocked || isSelected ? 1.2 : 1, dash: isBlocked ? [4, 3] : [])
+                        )
+                )
+        } else {
+            content
+                .glassEffect(glass, in: RoundedRectangle(cornerRadius: Self.cornerRadius))
+        }
     }
 
-    private var backgroundColor: Color {
-        if isSelected {
-            return Color(nsColor: .selectedContentBackgroundColor).opacity(0.30)
-        }
-        if binding != nil {
-            return Color(nsColor: .controlBackgroundColor).opacity(0.78)
-        }
-        return Color(nsColor: .controlBackgroundColor).opacity(0.34)
+    private var glass: Glass {
+        if isFailed { return .regular.tint(.red.opacity(0.45)) }
+        if isSelected { return .regular.tint(.accentColor.opacity(0.55)) }
+        // Clear glass renders brighter than regular, so keycaps stand off the grey backdrop.
+        return .clear
     }
 
-    private var shadowOpacity: Double {
-        if isSelected { return 0.20 }
-        return binding == nil ? 0.06 : 0.12
-    }
 
-    private var border: some View {
-        RoundedRectangle(cornerRadius: 8)
-            .stroke(borderColor, lineWidth: 1.5)
-    }
-
-    private var borderColor: Color {
-        if isFailed {
-            return Color.red.opacity(0.85)
-        }
-        if isSelected {
-            return Color.accentColor.opacity(0.85)
-        }
-        if binding != nil {
-            return Color.white.opacity(0.32)
-        }
-        return Color.white.opacity(0.16)
-    }
 }
 
 private struct AppIconView: View {
@@ -331,8 +340,8 @@ private struct AppIconView: View {
     }
 
     private var icon: NSImage {
-        AppIconRenderer.icon(
-            forAppAtPath: binding.appPath,
+        AppIconRenderer.shared.icon(
+            for: binding,
             appearanceName: colorScheme == .dark ? .darkAqua : .aqua
         )
     }
@@ -378,14 +387,7 @@ private struct CompactActionBar: View {
         }
         .padding(.horizontal, 14)
         .frame(height: 48)
-        .background(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(Color(nsColor: .controlBackgroundColor).opacity(0.42))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(Color.white.opacity(0.18), lineWidth: 1)
-        )
+        .glassEffect(.clear, in: RoundedRectangle(cornerRadius: 14))
     }
 
     private var selectedKeySummary: some View {

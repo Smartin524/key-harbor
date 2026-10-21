@@ -32,12 +32,7 @@ final class ConfigStore {
 
         do {
             let data = try Data(contentsOf: configURL)
-            let decoded = try decoder.decode(AppConfig.self, from: data)
-            let migrated = decoded.migratedToCurrentVersion()
-            if migrated != decoded {
-                try? save(migrated)
-            }
-            return migrated
+            return try decoder.decode(AppConfig.self, from: data)
         } catch {
             // Never let the next save silently overwrite a config we failed to read.
             lastLoadIssue = .corrupted(backupURL: backUpUnreadableConfig())

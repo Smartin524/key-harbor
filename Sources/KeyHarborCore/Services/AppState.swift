@@ -220,6 +220,22 @@ final class AppState: ObservableObject {
         isAccessibilityTrusted = isAccessibilityTrustedProvider()
     }
 
+    /// Points bindings whose app was moved at its new location, so icons and
+    /// launches don't depend on the shortcut being pressed first.
+    func refreshStaleAppPaths() {
+        var updatedBindings = bindings
+        for index in updatedBindings.indices {
+            let binding = updatedBindings[index]
+            guard let url = appLocator.resolve(binding), url.path != binding.appPath else { continue }
+            updatedBindings[index].appPath = url.path
+        }
+        guard updatedBindings != bindings else { return }
+
+        var config = currentConfig
+        config.bindings = updatedBindings
+        persistQuietly(config)
+    }
+
     // MARK: - Bindings
 
     func binding(for keyCode: UInt32) -> AppBinding? {
@@ -378,7 +394,6 @@ final class AppState: ObservableObject {
 
     private var currentConfig: AppConfig {
         AppConfig(
-            version: AppConfig.currentVersion,
             hotkeysEnabled: isHotkeysEnabled,
             modifierPreset: modifierPreset,
             pressAgainAction: pressAgainAction,

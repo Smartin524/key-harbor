@@ -80,47 +80,13 @@ enum PressAgainAction: String, Codable, CaseIterable {
 }
 
 struct AppConfig: Codable, Equatable {
-    var version: Int
     var hotkeysEnabled: Bool
-    var modifierPreset: ShortcutModifierPreset
-    var pressAgainAction: PressAgainAction
+    var modifierPreset: ShortcutModifierPreset = .option
+    var pressAgainAction: PressAgainAction = .hide
     var bindings: [AppBinding]
-
-    init(
-        version: Int,
-        hotkeysEnabled: Bool,
-        modifierPreset: ShortcutModifierPreset = .option,
-        pressAgainAction: PressAgainAction = .hide,
-        bindings: [AppBinding]
-    ) {
-        self.version = version
-        self.hotkeysEnabled = hotkeysEnabled
-        self.modifierPreset = modifierPreset
-        self.pressAgainAction = pressAgainAction
-        self.bindings = bindings
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case version
-        case hotkeysEnabled
-        case modifierPreset
-        case pressAgainAction
-        case bindings
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        version = try container.decode(Int.self, forKey: .version)
-        hotkeysEnabled = try container.decodeIfPresent(Bool.self, forKey: .hotkeysEnabled) ?? true
-        modifierPreset = (try? container.decodeIfPresent(ShortcutModifierPreset.self, forKey: .modifierPreset)) ?? .option
-        pressAgainAction = (try? container.decodeIfPresent(PressAgainAction.self, forKey: .pressAgainAction)) ?? .hide
-        bindings = try container.decode([AppBinding].self, forKey: .bindings)
-    }
 }
 
 extension AppConfig {
-    static let currentVersion = 3
-
     private static var defaultBindings: [AppBinding] {
         [
             AppBinding(
@@ -158,42 +124,8 @@ extension AppConfig {
 
     static func defaults() -> AppConfig {
         AppConfig(
-            version: currentVersion,
             hotkeysEnabled: true,
             bindings: defaultBindings
         )
-    }
-
-    func migratedToCurrentVersion() -> AppConfig {
-        guard version < Self.currentVersion else { return self }
-
-        var migrated = self
-
-        if version < 2 {
-            if let chatGPTIndex = migrated.bindings.firstIndex(where: {
-                $0.bundleIdentifier == "com.openai.codex"
-            }) {
-                migrated.bindings[chatGPTIndex].displayName = "ChatGPT"
-                migrated.bindings[chatGPTIndex].appPath = "/Applications/ChatGPT.app"
-            }
-
-            for defaultBinding in Self.defaultBindings {
-                let keyIsAlreadyBound = migrated.bindings.contains {
-                    $0.keyCode == defaultBinding.keyCode && $0.modifiers == defaultBinding.modifiers
-                }
-                let appIsAlreadyBound = migrated.bindings.contains {
-                    $0.bundleIdentifier == defaultBinding.bundleIdentifier
-                }
-
-                if !keyIsAlreadyBound && !appIsAlreadyBound {
-                    migrated.bindings.append(defaultBinding)
-                }
-            }
-        }
-
-        // Version 3 adds `modifierPreset` and `pressAgainAction`; decoding already
-        // filled in their defaults (Option, hide), so only the version changes.
-        migrated.version = Self.currentVersion
-        return migrated
     }
 }

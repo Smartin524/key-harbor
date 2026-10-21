@@ -23,24 +23,6 @@ struct AppLocator {
     }
 }
 
-enum ApplicationActivation {
-    static func activate(_ runningApp: NSRunningApplication) {
-        if #available(macOS 14, *) {
-            runningApp.activate(options: [.activateAllWindows])
-        } else {
-            runningApp.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
-        }
-    }
-
-    static func activateCurrentApp() {
-        if #available(macOS 14, *) {
-            NSApp.activate()
-        } else {
-            NSApp.activate(ignoringOtherApps: true)
-        }
-    }
-}
-
 final class ApplicationSwitcher: ApplicationSwitching {
     typealias ApplicationOpener = (
         URL, NSWorkspace.OpenConfiguration, @escaping (NSRunningApplication?, Error?) -> Void
@@ -61,7 +43,7 @@ final class ApplicationSwitcher: ApplicationSwitching {
         },
         applicationActivator: @escaping (NSRunningApplication) -> Void = { app in
             app.unhide()
-            ApplicationActivation.activate(app)
+            app.activate(options: [.activateAllWindows])
         },
         isAccessibilityTrusted: @escaping () -> Bool = { AccessibilityPermission.isTrusted }
     ) {

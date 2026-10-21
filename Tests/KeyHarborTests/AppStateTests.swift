@@ -77,7 +77,7 @@ final class AppStateTests: XCTestCase {
         locator: AppLocator = AppLocator(fileExists: { _ in true }, urlForBundleIdentifier: { _ in nil })
     ) throws -> (AppState, ConfigStore) {
         let store = ConfigStore(configURL: temporaryDirectory.appendingPathComponent("config.json"))
-        try store.save(AppConfig(version: AppConfig.currentVersion, hotkeysEnabled: hotkeysEnabled, bindings: bindings))
+        try store.save(AppConfig(hotkeysEnabled: hotkeysEnabled, bindings: bindings))
         return (loadState(from: store, locator: locator), store)
     }
 
@@ -186,6 +186,23 @@ final class AppStateTests: XCTestCase {
 
         XCTAssertEqual(registrar.registered.map(\.action), [.showPanel])
         XCTAssertFalse(store.load().hotkeysEnabled)
+    }
+
+    func testRefreshStaleAppPathsFollowsMovedApps() throws {
+        let movedURL = URL(fileURLWithPath: "/Users/me/Desktop/创意库/Jupyter Notebook.app")
+        let locator = AppLocator(
+            fileExists: { $0 == movedURL.path },
+            urlForBundleIdentifier: { $0 == "com.example.jupyter" ? movedURL : nil }
+        )
+        let jupyter = binding("Jupyter", key: KeyCodes.j, path: "/Users/me/Desktop/网站/Jupyter Notebook.app")
+        let notes = binding("Notes", key: KeyCodes.n)
+        let (state, store) = try makeState(bindings: [jupyter, notes], locator: locator)
+
+        state.refreshStaleAppPaths()
+
+        XCTAssertEqual(state.bindings.first?.appPath, movedURL.path)
+        XCTAssertEqual(state.bindings.last?.appPath, notes.appPath, "unresolvable apps keep their stored path")
+        XCTAssertEqual(store.load().bindings.first?.appPath, movedURL.path)
     }
 
     func testOptionZAndOptionTAreBlocked() throws {

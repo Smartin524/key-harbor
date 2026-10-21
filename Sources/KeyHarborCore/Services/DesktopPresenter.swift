@@ -37,7 +37,7 @@ struct DesktopEnvironment {
     var currentProcessIdentifier: pid_t = ProcessInfo.processInfo.processIdentifier
     var runningApplications: () -> [NSRunningApplication] = { NSWorkspace.shared.runningApplications }
     var frontmostApplication: () -> NSRunningApplication? = { NSWorkspace.shared.frontmostApplication }
-    var activateCurrentApp: () -> Void = { ApplicationActivation.activateCurrentApp() }
+    var activateCurrentApp: () -> Void = { NSApp.activate() }
     var visibleWindows: () -> [DesktopWindowSnapshot] = {
         (NSApp?.windows ?? []).filter(\.isVisible).map { window in
             DesktopWindowSnapshot(
