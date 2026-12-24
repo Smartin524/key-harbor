@@ -59,10 +59,15 @@ final class ApplicationSwitcher: ApplicationSwitching {
     func openOrActivate(_ binding: AppBinding, at url: URL, pressAgainAction: PressAgainAction) {
         let generation = beginRequest()
 
-        if let runningApp = runningApplication(bundleIdentifier: binding.bundleIdentifier),
-           runningApp.isActive {
-            handlePressAgain(runningApp, action: pressAgainAction)
-            return
+        if let runningApp = runningApplication(bundleIdentifier: binding.bundleIdentifier) {
+            if let target = crossDisplayTarget(for: runningApp) {
+                activate(runningApp, generation: generation, target: target)
+                return
+            }
+            if runningApp.isActive {
+                handlePressAgain(runningApp, action: pressAgainAction)
+                return
+            }
         }
 
         openApplication(
@@ -81,10 +86,14 @@ final class ApplicationSwitcher: ApplicationSwitching {
         _ = beginRequest()
     }
 
-    private func activate(_ runningApp: NSRunningApplication, generation: Int) {
+    private func activate(_ runningApp: NSRunningApplication, generation: Int, target: AXUIElement? = nil) {
         guard isCurrentRequest(generation), !runningApp.isTerminated else { return }
         applicationActivator(runningApp)
-        scheduleFocusRetries(for: runningApp, generation: generation)
+        if let target {
+            focusFrontWindow(of: runningApp, target: target)
+            if runningApp.isActive && isFocused(target, in: runningApp) { return }
+        }
+        scheduleFocusRetries(for: runningApp, generation: generation, target: target)
     }
 
     private func openApplication(
@@ -111,7 +120,7 @@ final class ApplicationSwitcher: ApplicationSwitching {
         }
     }
 
-    private func scheduleFocusRetries(for runningApp: NSRunningApplication, generation: Int) {
+    private func scheduleFocusRetries(for runningApp: NSRunningApplication, generation: Int, target: AXUIElement? = nil) {
         guard isAccessibilityTrusted() else {
             return
         }
@@ -126,7 +135,10 @@ final class ApplicationSwitcher: ApplicationSwitching {
                     return
                 }
 
-                self.focusFrontWindow(of: runningApp)
+                self.focusFrontWindow(of: runningApp, target: target)
+                if let target, self.isFocused(target, in: runningApp) {
+                    self.cancelPendingFocusWorkItems()
+                }
             }
             pendingFocusWorkItems.append(workItem)
             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: workItem)
@@ -171,11 +183,44 @@ final class ApplicationSwitcher: ApplicationSwitching {
         return AXUIElementPerformAction(closeButton, kAXPressAction as CFString) == .success
     }
 
-    private func focusFrontWindow(of runningApp: NSRunningApplication) {
+    /// Resolve once at key-down so a later mouse move cannot redirect focus retries.
+    private func crossDisplayTarget(for app: NSRunningApplication) -> AXUIElement? {
+        guard let (layout, target) = DisplayLayout.underPointer(), isAccessibilityTrusted() else {
+            return nil
+        }
+        let element = AXUIElementCreateApplication(app.processIdentifier)
+        guard let front = preferredWindow(from: element),
+              let frame = front.windowFrame else { return nil }
+        if copyAttribute(kAXModalAttribute, from: front, as: Bool.self) == true {
+            return layout.display(for: frame) == target ? nil : front
+        }
+
+        return layout.crossDisplayTarget(
+            front: front, frame: frame, on: target,
+            windows: copyAttribute(kAXWindowsAttribute, from: element, as: [AXUIElement].self) ?? []
+        ) { window in
+            guard !isMinimized(window),
+                  copyAttribute(kAXSubroleAttribute, from: window, as: String.self) == kAXStandardWindowSubrole
+            else { return nil }
+            return window.windowFrame
+        }
+    }
+
+    private func isFocused(_ window: AXUIElement, in app: NSRunningApplication) -> Bool {
+        let element = AXUIElementCreateApplication(app.processIdentifier)
+        guard let focused = copyAttribute(kAXFocusedWindowAttribute, from: element, as: AXUIElement.self)
+        else { return false }
+        return CFEqual(focused, window)
+    }
+
+    private func focusFrontWindow(of runningApp: NSRunningApplication, target: AXUIElement?) {
         let appElement = AXUIElementCreateApplication(runningApp.processIdentifier)
-        guard let window = preferredWindow(from: appElement) else { return }
+        guard let window = target ?? preferredWindow(from: appElement) else { return }
 
         unminimize(window)
+        if target != nil {
+            AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
+        }
         AXUIElementSetAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, window)
         AXUIElementSetAttributeValue(window, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         AXUIElementPerformAction(window, kAXRaiseAction as CFString)

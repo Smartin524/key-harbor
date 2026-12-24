@@ -23,6 +23,7 @@
 
 ### 功能亮点
 
+- **多显示器**：授权辅助功能后，按 App 快捷键会优先聚焦鼠标所在屏幕上未最小化的普通窗口。即使该 App 已在另一屏处于前台，也会先切换到本屏窗口。本屏没有可用窗口时，聚焦另一屏的原窗口。焦点和鼠标在同一屏时，再按才会隐藏 App 或关闭前台窗口。窗口位置保持不变。
 - **快速切换 App**：目标 App 未运行时自动打开，已运行时切换并聚焦窗口。
 - **可视化快捷键设置**：在键盘界面中直接查看绑定，双击按键即可选择 App。
 - **显示与返回桌面**：同一个快捷键显示桌面，再按一次返回之前的前台 App。
@@ -178,6 +179,8 @@ bash Scripts/install_app.sh
 The install script builds the app, copies it to `/Applications/快捷虾.app`, and launches it. Press `Option + Shift + Z` to reopen the settings panel at any time, or open the app again from Finder. When launched as a login item, the panel stays hidden.
 
 ### Permissions
+
+With Accessibility enabled, app shortcuts prefer an existing, non-minimized standard window on the display under the pointer, even when the app is active on another display. Windows stay in place. Without a local candidate, the original window receives focus on its own display. Repeat-key actions apply when the pointer and focused window share a display.
 
 Opening, switching, and hiding apps do not require Accessibility permission. Once granted, KeyHarbor can also raise the target window after moving between Spaces, and—if you choose “close front window” in the settings menu—close the front window when a shortcut is pressed again. Use **Grant Accessibility…** in the settings menu, or enable KeyHarbor under **System Settings → Privacy & Security → Accessibility**. KeyHarbor never opens the permission prompt while handling a shortcut.
 
