@@ -46,6 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.toggleSettingsWindow()
         }
         appState.registerHotkeys()
+        appState.applyDefaultLaunchAtLogin()
     }
 
     private func showSettingsWindow() {

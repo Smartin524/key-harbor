@@ -205,6 +205,24 @@ final class AppState: ObservableObject {
         }
     }
 
+    static let defaultLaunchAtLoginKey = "didApplyDefaultLaunchAtLogin"
+
+    /// Turns launch-at-login on the first time an installed copy runs. Applied only
+    /// once, so switching it off in the panel stays off.
+    func applyDefaultLaunchAtLogin(defaults: UserDefaults = .standard) {
+        guard canConfigureLaunchAtLogin, !defaults.bool(forKey: Self.defaultLaunchAtLoginKey) else { return }
+        if !isLaunchAtLoginEnabled {
+            do {
+                try launchAtLoginService.setEnabled(true)
+            } catch {
+                statusMessage = "开机启动设置失败"
+                return // Try again on the next launch.
+            }
+            refreshSystemStatus()
+        }
+        defaults.set(true, forKey: Self.defaultLaunchAtLoginKey)
+    }
+
     func openLoginItemsSettings() {
         launchAtLoginService.openSystemSettings()
     }

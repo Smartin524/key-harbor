@@ -118,6 +118,33 @@ final class AppStateTests: XCTestCase {
         XCTAssertFalse(state.isLaunchAtLoginEnabled)
     }
 
+    func testDefaultLaunchAtLoginAppliesOnceAndRespectsOptOut() throws {
+        let suite = "KeyHarborTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let (state, _) = try makeState(bindings: [])
+
+        state.applyDefaultLaunchAtLogin(defaults: defaults)
+        XCTAssertEqual(launchAtLogin.setCalls, [true])
+        XCTAssertTrue(state.isLaunchAtLoginEnabled)
+
+        state.setLaunchAtLogin(false)
+        state.applyDefaultLaunchAtLogin(defaults: defaults)
+        XCTAssertEqual(launchAtLogin.setCalls, [true, false])
+    }
+
+    func testDefaultLaunchAtLoginWaitsUntilInstalled() throws {
+        let suite = "KeyHarborTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        launchAtLogin.canRegisterCurrentApp = false
+        let (state, _) = try makeState(bindings: [])
+
+        state.applyDefaultLaunchAtLogin(defaults: defaults)
+        XCTAssertTrue(launchAtLogin.setCalls.isEmpty)
+        XCTAssertFalse(defaults.bool(forKey: AppState.defaultLaunchAtLoginKey))
+    }
+
     func testFirstRunPersistsBeforeOnlyEnablingLoginItem() throws {
         let store = ConfigStore(configURL: temporaryDirectory.appendingPathComponent("config.json"))
         let first = loadState(from: store)
